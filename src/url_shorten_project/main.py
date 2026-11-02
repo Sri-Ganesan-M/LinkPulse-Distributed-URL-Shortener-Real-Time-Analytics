@@ -10,6 +10,7 @@ from url_shorten_project.core.config import get_settings
 from url_shorten_project.core.logging import setup_logging
 from url_shorten_project.core.exceptions import LinkPulseException
 from url_shorten_project.infrastructure.database.session import engine
+from url_shorten_project.api.v1.redirects import router as redirect_router
 
 setup_logging()
 
@@ -45,6 +46,7 @@ def create_application() -> FastAPI:
         api_router,
         prefix=settings.API_V1_PREFIX
     )
+    app.include_router(redirect_router)
 
     @app.get("/", tags=["Root"])
     async def root():

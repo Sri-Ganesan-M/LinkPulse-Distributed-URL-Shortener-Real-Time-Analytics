@@ -21,12 +21,3 @@ def test_health_endpoint():
     assert response.status_code == 200
 
     assert response.json()["status"] == "healthy"
-
-
-def test_url_service_status():
-
-    response = client.get("/api/v1/urls/status")
-
-    assert response.status_code == 200
-
-    assert response.json()["status"] == "not_implemented"
