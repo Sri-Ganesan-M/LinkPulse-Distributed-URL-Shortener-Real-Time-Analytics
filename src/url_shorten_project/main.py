@@ -11,6 +11,7 @@ from url_shorten_project.core.logging import setup_logging
 from url_shorten_project.core.exceptions import LinkPulseException
 from url_shorten_project.infrastructure.database.session import engine
 from url_shorten_project.api.v1.redirects import router as redirect_router
+from url_shorten_project.infrastructure.redis.client import (redis_client,close_redis)
 
 setup_logging()
 
@@ -22,14 +23,26 @@ async def lifespan(app: FastAPI):
 
     logger.info("Starting LinkPulse application")
 
+    try:
+
+        await redis_client.ping()
+
+        logger.info("Redis connection established")
+
+    except Exception:
+
+        logger.exception("Redis connection failed")
+
+        raise
+
     yield
 
     logger.info("Shutting down LinkPulse application")
 
+    await close_redis()
+
     await engine.dispose()
-
-    logger.info("Database connections closed")
-
+    
 
 def create_application() -> FastAPI:
 

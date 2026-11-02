@@ -26,7 +26,35 @@ services:
       retries: 10
 
     restart: unless-stopped
+  redis:
+
+    image: redis:8-alpine
+
+    container_name: linkpulse-redis
+
+    ports:
+
+      - "6379:6379"
+
+    volumes:
+
+      - redis_data:/data
+
+    command: redis-server --appendonly yes
+
+    healthcheck:
+
+      test: ["CMD", "redis-cli", "ping"]
+
+      interval: 5s
+
+      timeout: 3s
+
+      retries: 10
+
+    restart: unless-stopped
 
 
 volumes:
   postgres_data:
+  redis_data:
