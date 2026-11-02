@@ -1,4 +1,5 @@
-import json
+import asyncio
+import logging
 
 from datetime import datetime, timezone
 
@@ -9,13 +10,68 @@ from url_shorten_project.dependencies.common import DatabaseSession
 from url_shorten_project.infrastructure.redis.client import redis_client
 
 from url_shorten_project.repositories.url_repository import get_url_by_code
+
 from url_shorten_project.services.cache_service import (
     get_cached_url,
     cache_url
 )
 
+from url_shorten_project.services.cache_lock import (
+    acquire_cache_lock,
+    release_cache_lock
+)
+
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Redirects"])
+
+
+async def fetch_url_from_database(
+    db,
+    short_code: str
+):
+
+    url = await get_url_by_code(
+        db=db,
+        short_code=short_code
+    )
+
+    if url is None:
+        return None
+
+    return {
+        "original_url": url.original_url,
+        "is_active": url.is_active,
+        "expires_at": (
+            url.expires_at.isoformat()
+            if url.expires_at
+            else None
+        )
+    }
+
+
+def validate_url_data(url_data: dict):
+
+    if not url_data["is_active"]:
+        raise HTTPException(
+            status_code=410,
+            detail="This short URL is no longer active"
+        )
+
+    expires_at = url_data["expires_at"]
+
+    if expires_at:
+
+        expiry_datetime = datetime.fromisoformat(
+            expires_at
+        )
+
+        if expiry_datetime <= datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=410,
+                detail="This short URL has expired"
+            )
 
 
 @router.get("/{short_code}")
@@ -24,71 +80,112 @@ async def redirect_url(
     db: DatabaseSession
 ):
 
-    # Step 1: Check Redis
+    # 1. Try Redis first
     cached_url = await get_cached_url(
-        redis=redis_client,
-        short_code=short_code
+        redis_client,
+        short_code
     )
 
     if cached_url is not None:
-        print(f"CACHE HIT: {short_code}")
-        original_url = cached_url["original_url"]
-        is_active = cached_url["is_active"]
-        expires_at = cached_url["expires_at"]
+
+        logger.info(
+            "Cache HIT for %s",
+            short_code
+        )
+
+        url_data = cached_url
 
     else:
-        print(f"CACHE MISS: {short_code}")
-        # Step 2: Cache miss - query PostgreSQL
-        url = await get_url_by_code(
-            db=db,
-            short_code=short_code
+
+        logger.info(
+            "Cache MISS for %s",
+            short_code
         )
 
-        if url is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Short URL not found"
-            )
-
-        original_url = url.original_url
-        is_active = url.is_active
-
-        expires_at = (
-            url.expires_at.isoformat()
-            if url.expires_at is not None
-            else None
+        # 2. Try acquiring a distributed lock
+        lock_acquired = await acquire_cache_lock(
+            redis_client,
+            short_code
         )
 
-        # Step 3: Cache the result
-        await cache_url(
-            redis=redis_client,
-            short_code=short_code,
-            url_data={
-                "original_url": original_url,
-                "is_active": is_active,
-                "expires_at": expires_at
-            }
-        )
+        try:
 
-    # Step 4: Validate URL state
-    if not is_active:
-        raise HTTPException(
-            status_code=410,
-            detail="This short URL is no longer active"
-        )
+            if lock_acquired:
 
-    if expires_at is not None:
+                # 3. Double-check cache after acquiring lock
+                cached_url = await get_cached_url(
+                    redis_client,
+                    short_code
+                )
 
-        expiry_datetime = datetime.fromisoformat(expires_at)
+                if cached_url is not None:
+                    url_data = cached_url
 
-        if expiry_datetime <= datetime.now(timezone.utc):
-            raise HTTPException(
-                status_code=410,
-                detail="This short URL has expired"
-            )
+                else:
 
-    # Step 5: Redirect
+                    # 4. Fetch from PostgreSQL
+                    url_data = await fetch_url_from_database(
+                        db,
+                        short_code
+                    )
+
+                    if url_data is None:
+                        raise HTTPException(
+                            status_code=404,
+                            detail="Short URL not found"
+                        )
+
+                    # 5. Populate Redis
+                    await cache_url(
+                        redis_client,
+                        short_code,
+                        url_data
+                    )
+
+            else:
+
+                # 6. Lock unavailable: wait briefly for cache population
+                for _ in range(10):
+
+                    await asyncio.sleep(0.1)
+
+                    cached_url = await get_cached_url(
+                        redis_client,
+                        short_code
+                    )
+
+                    if cached_url is not None:
+                        break
+
+                if cached_url is not None:
+                    url_data = cached_url
+
+                else:
+                    # Fall back to PostgreSQL
+                    url_data = await fetch_url_from_database(
+                        db,
+                        short_code
+                    )
+
+                    if url_data is None:
+                        raise HTTPException(
+                            status_code=404,
+                            detail="Short URL not found"
+                        )
+
+        finally:
+
+            if lock_acquired:
+                await release_cache_lock(
+                    redis_client,
+                    short_code
+                )
+
+    # 7. Validate URL
+    validate_url_data(url_data)
+
+    # 8. Redirect
     return RedirectResponse(
-        url=original_url,
+        url=url_data["original_url"],
         status_code=307
     )
