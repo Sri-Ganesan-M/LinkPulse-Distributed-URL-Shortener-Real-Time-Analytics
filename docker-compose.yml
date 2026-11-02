@@ -1,0 +1,32 @@
+services:
+
+  postgres:
+    image: postgres:17-alpine
+
+    container_name: linkpulse-postgres
+
+    environment:
+      POSTGRES_DB: linkpulse
+      POSTGRES_USER: linkpulse_user
+      POSTGRES_PASSWORD: linkpulse_dev_password
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U linkpulse_user -d linkpulse
+
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+    restart: unless-stopped
+
+
+volumes:
+  postgres_data:

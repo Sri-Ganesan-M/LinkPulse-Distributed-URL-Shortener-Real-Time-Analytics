@@ -9,7 +9,7 @@ from url_shorten_project.api.router import api_router
 from url_shorten_project.core.config import get_settings
 from url_shorten_project.core.logging import setup_logging
 from url_shorten_project.core.exceptions import LinkPulseException
-
+from url_shorten_project.infrastructure.database.session import engine
 
 setup_logging()
 
@@ -24,6 +24,10 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("Shutting down LinkPulse application")
+
+    await engine.dispose()
+
+    logger.info("Database connections closed")
 
 
 def create_application() -> FastAPI:
