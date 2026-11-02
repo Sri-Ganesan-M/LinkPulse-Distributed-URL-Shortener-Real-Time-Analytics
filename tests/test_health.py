@@ -5,12 +5,28 @@ from url_shorten_project.main import app
 client = TestClient(app)
 
 
-def test_health_check():
+def test_root_endpoint():
 
-    response = client.get("/health/live")
+    response = client.get("/")
 
     assert response.status_code == 200
 
-    assert response.json() == {
-        "status": "healthy"
-    }
+    assert response.json()["status"] == "running"
+
+
+def test_health_endpoint():
+
+    response = client.get("/api/v1/health/live")
+
+    assert response.status_code == 200
+
+    assert response.json()["status"] == "healthy"
+
+
+def test_url_service_status():
+
+    response = client.get("/api/v1/urls/status")
+
+    assert response.status_code == 200
+
+    assert response.json()["status"] == "not_implemented"
