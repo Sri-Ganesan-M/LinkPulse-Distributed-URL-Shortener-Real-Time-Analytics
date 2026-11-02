@@ -8,17 +8,17 @@ from fastapi.responses import RedirectResponse
 
 from url_shorten_project.dependencies.common import DatabaseSession
 from url_shorten_project.infrastructure.redis.client import redis_client
-
 from url_shorten_project.repositories.url_repository import get_url_by_code
-
 from url_shorten_project.services.cache_service import (
     get_cached_url,
     cache_url
 )
-
 from url_shorten_project.services.cache_lock import (
     acquire_cache_lock,
     release_cache_lock
+)
+from url_shorten_project.infrastructure.kafka.producer import (
+    click_event_publisher
 )
 
 
@@ -185,6 +185,18 @@ async def redirect_url(
     validate_url_data(url_data)
 
     # 8. Redirect
+    # Enqueue analytics event without waiting for Kafka
+    event_queued = click_event_publisher.enqueue(
+        short_code=short_code
+    )
+
+    if not event_queued:
+        logger.warning(
+            "Analytics event was not queued for %s",
+            short_code
+        )
+
+    # Redirect immediately
     return RedirectResponse(
         url=url_data["original_url"],
         status_code=307

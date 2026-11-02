@@ -12,6 +12,7 @@ from url_shorten_project.core.exceptions import LinkPulseException
 from url_shorten_project.infrastructure.database.session import engine
 from url_shorten_project.api.v1.redirects import router as redirect_router
 from url_shorten_project.infrastructure.redis.client import (redis_client,close_redis)
+from url_shorten_project.infrastructure.kafka.producer import (click_event_publisher)
 
 setup_logging()
 
@@ -22,6 +23,12 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
 
     logger.info("Starting LinkPulse application")
+    try:
+
+        await click_event_publisher.start()
+        logger.info("Starting kafka and establishing connection...")
+    except Exception:
+        logger.exception("Kafka connection failed")
 
     try:
 
@@ -40,9 +47,9 @@ async def lifespan(app: FastAPI):
     logger.info("Shutting down LinkPulse application")
 
     await close_redis()
-
+    await click_event_publisher.stop()
     await engine.dispose()
-    
+
 
 def create_application() -> FastAPI:
 

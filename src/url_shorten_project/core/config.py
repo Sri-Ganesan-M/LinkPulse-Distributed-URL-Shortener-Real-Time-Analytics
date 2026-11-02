@@ -21,8 +21,16 @@ class Settings(BaseSettings):
     REDIS_PORT: int = 6379
 
     REDIS_DB: int = 0
-    
+
     REDIS_PASSWORD: str | None = None
+
+    KAFKA_BOOTSTRAP_SERVERS: str = "localhost:9092"
+
+    KAFKA_CLICK_TOPIC: str = "linkpulse.clicks"
+
+    KAFKA_CLIENT_ID: str = "linkpulse-api"
+
+    KAFKA_QUEUE_SIZE: int = 10000
 
     model_config = SettingsConfigDict(
         env_file=".env",
