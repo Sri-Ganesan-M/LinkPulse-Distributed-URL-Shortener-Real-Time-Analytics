@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     
     CLICKHOUSE_PASSWORD: str = "linkpulse_clickhouse_password"
 
+    RATE_LIMIT_REQUESTS: int = 10
+    
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

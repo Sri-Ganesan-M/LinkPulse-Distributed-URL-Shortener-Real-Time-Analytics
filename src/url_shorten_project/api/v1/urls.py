@@ -1,9 +1,9 @@
-from fastapi import APIRouter, status
+from fastapi import APIRouter, status , Depends
 
 from url_shorten_project.dependencies.common import DatabaseSession
 from url_shorten_project.schemas.url import URLCreate, URLResponse
 from url_shorten_project.services.url_service import create_short_url
-
+from url_shorten_project.dependencies.rate_limit import rate_limit
 
 router = APIRouter(
     prefix="/urls",
@@ -12,9 +12,9 @@ router = APIRouter(
 
 
 @router.post(
-    "",
+    "/",
     response_model=URLResponse,
-    status_code=status.HTTP_201_CREATED
+    dependencies=[Depends(rate_limit)],
 )
 async def create_url_endpoint(
     payload: URLCreate,
