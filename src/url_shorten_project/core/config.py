@@ -31,12 +31,22 @@ class Settings(BaseSettings):
     KAFKA_CLIENT_ID: str = "linkpulse-api"
 
     KAFKA_QUEUE_SIZE: int = 10000
-    
+
     KAFKA_CONSUMER_GROUP: str = "linkpulse-analytics-group"
 
     KAFKA_DLQ_TOPIC: str = "linkpulse.clicks.dlq"
 
     KAFKA_CONSUMER_AUTO_OFFSET_RESET: str = "earliest"
+
+    CLICKHOUSE_HOST: str = "localhost"
+
+    CLICKHOUSE_PORT: int = 8123
+
+    CLICKHOUSE_DATABASE: str = "linkpulse_analytics"
+
+    CLICKHOUSE_USERNAME: str = "linkpulse_user"
+    
+    CLICKHOUSE_PASSWORD: str = "linkpulse_clickhouse_password"
 
     model_config = SettingsConfigDict(
         env_file=".env",

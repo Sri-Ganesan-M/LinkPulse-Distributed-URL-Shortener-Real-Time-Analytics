@@ -84,8 +84,28 @@ services:
 
     restart: unless-stopped
 
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    container_name: linkpulse-clickhouse
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    environment:
+      CLICKHOUSE_DB: linkpulse_analytics
+      CLICKHOUSE_USER: linkpulse_user
+      CLICKHOUSE_PASSWORD: linkpulse_clickhouse_password
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    restart: unless-stopped
+
 
 volumes:
   postgres_data:
   redis_data:
   kafka_data:
+  clickhouse_data:
