@@ -13,6 +13,8 @@ from url_shorten_project.infrastructure.database.session import engine
 from url_shorten_project.api.v1.redirects import router as redirect_router
 from url_shorten_project.infrastructure.redis.client import (redis_client,close_redis)
 from url_shorten_project.infrastructure.kafka.producer import (click_event_publisher)
+from prometheus_fastapi_instrumentator import Instrumentator
+from url_shorten_project.core.tracing import configure_tracing, shutdown_tracing
 
 setup_logging()
 
@@ -24,31 +26,34 @@ async def lifespan(app: FastAPI):
 
     logger.info("Starting LinkPulse application")
     try:
+        try:
+            await click_event_publisher.start()
+            logger.info("Starting kafka and establishing connection...")
+        except Exception:
+            logger.exception("Kafka connection failed")
 
-        await click_event_publisher.start()
-        logger.info("Starting kafka and establishing connection...")
-    except Exception:
-        logger.exception("Kafka connection failed")
+        try:
+            await redis_client.ping()
+            logger.info("Redis connection established")
+        except Exception:
+            logger.exception("Redis connection failed")
+            raise
 
-    try:
-
-        await redis_client.ping()
-
-        logger.info("Redis connection established")
-
-    except Exception:
-
-        logger.exception("Redis connection failed")
-
-        raise
-
-    yield
-
-    logger.info("Shutting down LinkPulse application")
-
-    await close_redis()
-    await click_event_publisher.stop()
-    await engine.dispose()
+        yield
+    finally:
+        logger.info("Shutting down LinkPulse application")
+        try:
+            await close_redis()
+        finally:
+            try:
+                await click_event_publisher.stop()
+            finally:
+                try:
+                    await engine.dispose()
+                finally:
+                    tracer_provider = getattr(app.state, "tracer_provider", None)
+                    if tracer_provider:
+                        shutdown_tracing(tracer_provider)
 
 
 def create_application() -> FastAPI:
@@ -61,7 +66,16 @@ def create_application() -> FastAPI:
         debug=settings.DEBUG,
         lifespan=lifespan
     )
+    Instrumentator().instrument(app).expose(
+    app,
+    endpoint="/metrics",
+    include_in_schema=False,
+    )
+    tracer_provider = configure_tracing(app)
 
+    # Store provider for graceful shutdown
+
+    app.state.tracer_provider = tracer_provider
     app.include_router(
         api_router,
         prefix=settings.API_V1_PREFIX

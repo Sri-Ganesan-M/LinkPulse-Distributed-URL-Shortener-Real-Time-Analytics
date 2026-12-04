@@ -3,8 +3,11 @@ import logging
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from aiokafka.errors import KafkaError
+from opentelemetry.trace import SpanKind
 
 from url_shorten_project.core.config import get_settings
+from url_shorten_project.core.tracing import get_tracer, inject_trace_context
+from url_shorten_project.core.tracing import mark_span_error
 
 
 logger = logging.getLogger(__name__)
@@ -35,10 +38,15 @@ class ClickEventConsumer:
         self.running = False
 
     async def start(self):
-
-        await self.consumer.start()
-
-        await self.dlq_producer.start()
+        with get_tracer().start_as_current_span("Kafka Consumer Connect") as span:
+            span.set_attribute("app.component", "kafka")
+            span.set_attribute("messaging.destination", settings.KAFKA_CLICK_TOPIC)
+            try:
+                await self.consumer.start()
+                await self.dlq_producer.start()
+            except Exception as exc:
+                mark_span_error(span, exc)
+                raise
 
         self.running = True
 
@@ -67,10 +75,24 @@ class ClickEventConsumer:
             "error": reason
         }
 
-        await self.dlq_producer.send_and_wait(
-            settings.KAFKA_DLQ_TOPIC,
-            json.dumps(payload).encode("utf-8")
-        )
+        with get_tracer().start_as_current_span(
+            "Kafka DLQ Publish", kind=SpanKind.PRODUCER
+        ) as span:
+            span.set_attribute("app.component", "kafka")
+            span.set_attribute("messaging.destination", settings.KAFKA_DLQ_TOPIC)
+            headers = [
+                (key, value.encode("ascii"))
+                for key, value in inject_trace_context().items()
+            ]
+            try:
+                await self.dlq_producer.send_and_wait(
+                    settings.KAFKA_DLQ_TOPIC,
+                    json.dumps(payload).encode("utf-8"),
+                    headers=headers,
+                )
+            except Exception as exc:
+                mark_span_error(span, exc)
+                raise
 
         logger.warning(
             "Invalid event sent to DLQ: %s",

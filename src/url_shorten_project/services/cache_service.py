@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-
+from url_shorten_project.core.metrics import CACHE_OPERATIONS
+from url_shorten_project.core.tracing import traced_operation
 
 logger = logging.getLogger(__name__)
 
@@ -46,14 +47,37 @@ async def get_cached_url(
     try:
         key = f"url:{short_code}"
 
-        cached_data = await redis.get(key)
+        async with traced_operation(
+            "Redis GET",
+            component="redis",
+            attributes={"db.system": "redis", "db.operation": "GET"},
+        ) as span:
+            cached_data = await redis.get(key)
+            span.set_attribute(
+                "cache.result", "miss" if cached_data is None else "hit"
+            )
 
         if cached_data is None:
+            CACHE_OPERATIONS.labels(
+                operation="get",
+                result="miss"
+            ).inc()
+
             return None
 
+        CACHE_OPERATIONS.labels(
+            operation="get",
+            result="hit"
+        ).inc()
         return json.loads(cached_data)
 
     except (RedisError, json.JSONDecodeError):
+
+        CACHE_OPERATIONS.labels(
+            operation="get",
+            result="error"
+        ).inc()
+
         logger.exception(
             "Failed to retrieve cached URL: %s",
             short_code
@@ -84,11 +108,12 @@ async def cache_url(
 
         key = f"url:{short_code}"
 
-        await redis.set(
-            key,
-            json.dumps(url_data),
-            ex=ttl
-        )
+        async with traced_operation(
+            "Redis SET",
+            component="redis",
+            attributes={"db.system": "redis", "db.operation": "SET"},
+        ):
+            await redis.set(key, json.dumps(url_data), ex=ttl)
 
     except (RedisError, ValueError):
         logger.exception(
@@ -103,7 +128,12 @@ async def invalidate_cached_url(
 ) -> None:
 
     try:
-        await redis.delete(f"url:{short_code}")
+        async with traced_operation(
+            "Redis DELETE",
+            component="redis",
+            attributes={"db.system": "redis", "db.operation": "DEL"},
+        ):
+            await redis.delete(f"url:{short_code}")
 
     except RedisError:
         logger.exception(

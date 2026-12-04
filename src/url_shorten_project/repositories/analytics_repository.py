@@ -1,3 +1,6 @@
+from url_shorten_project.core.tracing import traced_operation
+
+
 async def get_url_analytics(client, short_code: str):
 
     query = """
@@ -9,10 +12,12 @@ async def get_url_analytics(client, short_code: str):
         WHERE short_code = {short_code:String}
     """
 
-    result = await client.query(
-        query,
-        parameters={"short_code": short_code},
-    )
+    async with traced_operation(
+        "ClickHouse SELECT",
+        component="clickhouse",
+        attributes={"db.system": "clickhouse", "db.operation": "SELECT", "db.sql.table": "click_events"},
+    ):
+        result = await client.query(query, parameters={"short_code": short_code})
 
     row = result.result_rows[0]
 
@@ -36,10 +41,12 @@ async def get_top_urls(client, limit: int = 10):
         LIMIT {limit:UInt32}
     """
 
-    result = await client.query(
-        query,
-        parameters={"limit": limit},
-    )
+    async with traced_operation(
+        "ClickHouse SELECT",
+        component="clickhouse",
+        attributes={"db.system": "clickhouse", "db.operation": "SELECT", "db.sql.table": "click_events"},
+    ):
+        result = await client.query(query, parameters={"limit": limit})
 
     return [
         {
@@ -64,10 +71,12 @@ async def get_hourly_analytics(client, short_code: str | None = None):
         ORDER BY hour
     """
 
-    result = await client.query(
-        query,
-        parameters={"short_code": short_code or ""},
-    )
+    async with traced_operation(
+        "ClickHouse SELECT",
+        component="clickhouse",
+        attributes={"db.system": "clickhouse", "db.operation": "SELECT", "db.sql.table": "click_events"},
+    ):
+        result = await client.query(query, parameters={"short_code": short_code or ""})
 
     return [
         {
@@ -88,7 +97,12 @@ async def get_analytics_overview(client):
         FROM click_events
     """
 
-    result = await client.query(query)
+    async with traced_operation(
+        "ClickHouse SELECT",
+        component="clickhouse",
+        attributes={"db.system": "clickhouse", "db.operation": "SELECT", "db.sql.table": "click_events"},
+    ):
+        result = await client.query(query)
 
     row = result.result_rows[0]
 

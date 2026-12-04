@@ -1,16 +1,30 @@
 import asyncio
 import logging
+from dataclasses import dataclass
 
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
+from opentelemetry.trace import SpanKind
 
 from url_shorten_project.core.config import get_settings
 from url_shorten_project.schemas.click_event import ClickEvent
-
+from url_shorten_project.core.metrics import KAFKA_EVENTS
+from url_shorten_project.core.tracing import (
+    extract_trace_context,
+    get_tracer,
+    inject_trace_context,
+    mark_span_error,
+)
 
 logger = logging.getLogger(__name__)
 
 settings = get_settings()
+
+
+@dataclass(slots=True)
+class QueuedClickEvent:
+    payload: str
+    trace_context: dict[str, str]
 
 
 class ClickEventPublisher:
@@ -19,7 +33,7 @@ class ClickEventPublisher:
 
         self.producer: AIOKafkaProducer | None = None
 
-        self.queue: asyncio.Queue = asyncio.Queue(
+        self.queue: asyncio.Queue[QueuedClickEvent] = asyncio.Queue(
             maxsize=settings.KAFKA_QUEUE_SIZE
         )
 
@@ -35,10 +49,14 @@ class ClickEventPublisher:
             value_serializer=lambda value: value.encode("utf-8")
         )
 
-        await asyncio.wait_for(
-            producer.start(),
-            timeout=5
-        )
+        with get_tracer().start_as_current_span("Kafka Connect") as span:
+            span.set_attribute("app.component", "kafka")
+            span.set_attribute("messaging.destination", self.topic)
+            try:
+                await asyncio.wait_for(producer.start(), timeout=5)
+            except Exception as exc:
+                mark_span_error(span, exc)
+                raise
 
         self.producer = producer
 
@@ -64,27 +82,27 @@ class ClickEventPublisher:
             short_code=short_code
         )
 
-        try:
-
-            self.queue.put_nowait(
-                event.model_dump_json()
-            )
-
-            return True
-
-        except asyncio.QueueFull:
-
-            logger.warning(
-                "Click event queue full. Dropping event."
-            )
-
-            return False
+        with get_tracer().start_as_current_span("Kafka Event Enqueue") as span:
+            span.set_attribute("app.component", "kafka")
+            span.set_attribute("messaging.destination", self.topic)
+            try:
+                self.queue.put_nowait(
+                    QueuedClickEvent(event.model_dump_json(), inject_trace_context())
+                )
+                span.set_attribute("messaging.enqueue.result", "queued")
+                return True
+            except asyncio.QueueFull as exc:
+                span.set_attribute("messaging.enqueue.result", "dropped")
+                mark_span_error(span, exc)
+                KAFKA_EVENTS.labels(result="dropped").inc()
+                logger.warning("Click event queue full. Dropping event.")
+                return False
 
     async def _process_events(self):
 
         while True:
 
-            event = await self.queue.get()
+            queued_event = await self.queue.get()
 
             try:
 
@@ -94,6 +112,11 @@ class ClickEventPublisher:
                         await self.connect()
 
                     except Exception:
+                        KAFKA_EVENTS.labels(
+
+                            result="dropped"
+
+                        ).inc()
 
                         logger.exception(
                             "Unable to reconnect to Kafka. "
@@ -103,16 +126,44 @@ class ClickEventPublisher:
                         await asyncio.sleep(1)
                         continue
 
-                await self.producer.send_and_wait(
-                    self.topic,
-                    event
-                )
+                parent_context = extract_trace_context(queued_event.trace_context)
+                tracer = get_tracer()
+                with tracer.start_as_current_span(
+                    "Kafka Publish", context=parent_context, kind=SpanKind.PRODUCER
+                ) as span:
+                    span.set_attribute("app.component", "kafka")
+                    span.set_attribute("messaging.destination", self.topic)
+                    headers = [
+                        (key, value.encode("ascii"))
+                        for key, value in inject_trace_context().items()
+                    ]
+                    try:
+                        await self.producer.send_and_wait(
+                            self.topic,
+                            queued_event.payload,
+                            headers=headers,
+                        )
+                        span.set_attribute("messaging.publish.result", "published")
+                    except Exception as exc:
+                        mark_span_error(span, exc)
+                        raise
+                KAFKA_EVENTS.labels(
+
+                    result="published"
+
+                ).inc()
 
                 logger.debug(
                     "Click event published"
                 )
 
             except KafkaError:
+
+                KAFKA_EVENTS.labels(
+
+                    result="failed"
+
+                ).inc()
 
                 logger.exception(
                     "Failed to publish click event"
@@ -131,6 +182,12 @@ class ClickEventPublisher:
                     self.producer = None
 
             except Exception:
+
+                KAFKA_EVENTS.labels(
+
+                    result="failed"
+
+                ).inc()
 
                 logger.exception(
                     "Unexpected click event publishing error"

@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from url_shorten_project.core.config import get_settings
+from url_shorten_project.core.sqlalchemy_tracing import instrument_async_engine
 
 
 settings = get_settings()
@@ -23,6 +24,8 @@ engine = create_async_engine(
 
     pool_recycle=1800
 )
+
+instrument_async_engine(engine)
 
 
 AsyncSessionLocal = async_sessionmaker(

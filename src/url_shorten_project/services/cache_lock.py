@@ -3,6 +3,7 @@ import logging
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from url_shorten_project.core.tracing import traced_operation
 
 
 logger = logging.getLogger(__name__)
@@ -19,12 +20,17 @@ async def acquire_cache_lock(
     try:
         for _ in range(timeout * 10):
 
-            acquired = await redis.set(
-                lock_key,
-                "locked",
-                nx=True,
-                ex=timeout
-            )
+            async with traced_operation(
+                "Redis SET",
+                component="redis",
+                attributes={"db.system": "redis", "db.operation": "SET"},
+            ):
+                acquired = await redis.set(
+                    lock_key,
+                    "locked",
+                    nx=True,
+                    ex=timeout
+                )
 
             if acquired:
                 return True
@@ -50,7 +56,12 @@ async def release_cache_lock(
     lock_key = f"lock:url:{short_code}"
 
     try:
-        await redis.delete(lock_key)
+        async with traced_operation(
+            "Redis DELETE",
+            component="redis",
+            attributes={"db.system": "redis", "db.operation": "DEL"},
+        ):
+            await redis.delete(lock_key)
 
     except RedisError:
         logger.exception(

@@ -21,6 +21,12 @@ from url_shorten_project.infrastructure.kafka.producer import (
     click_event_publisher
 )
 
+from time import perf_counter
+
+from url_shorten_project.core.metrics import (
+    REDIRECTS_TOTAL,
+    REDIRECT_DURATION,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -80,124 +86,160 @@ async def redirect_url(
     db: DatabaseSession
 ):
 
-    # 1. Try Redis first
-    cached_url = await get_cached_url(
-        redis_client,
-        short_code
-    )
+    start_time = perf_counter()
 
-    if cached_url is not None:
-
-        logger.info(
-            "Cache HIT for %s",
-            short_code
-        )
-
-        url_data = cached_url
-
-    else:
-
-        logger.info(
-            "Cache MISS for %s",
-            short_code
-        )
-
-        # 2. Try acquiring a distributed lock
-        lock_acquired = await acquire_cache_lock(
+    try:
+        # 1. Try Redis first
+        cached_url = await get_cached_url(
             redis_client,
             short_code
         )
 
-        try:
+        if cached_url is not None:
 
-            if lock_acquired:
+            logger.info(
+                "Cache HIT for %s",
+                short_code
+            )
 
-                # 3. Double-check cache after acquiring lock
-                cached_url = await get_cached_url(
-                    redis_client,
-                    short_code
-                )
+            url_data = cached_url
 
-                if cached_url is not None:
-                    url_data = cached_url
+        else:
 
-                else:
+            logger.info(
+                "Cache MISS for %s",
+                short_code
+            )
 
-                    # 4. Fetch from PostgreSQL
-                    url_data = await fetch_url_from_database(
-                        db,
-                        short_code
-                    )
+            # 2. Try acquiring a distributed lock
+            lock_acquired = await acquire_cache_lock(
+                redis_client,
+                short_code
+            )
 
-                    if url_data is None:
-                        raise HTTPException(
-                            status_code=404,
-                            detail="Short URL not found"
-                        )
+            try:
 
-                    # 5. Populate Redis
-                    await cache_url(
-                        redis_client,
-                        short_code,
-                        url_data
-                    )
+                if lock_acquired:
 
-            else:
-
-                # 6. Lock unavailable: wait briefly for cache population
-                for _ in range(10):
-
-                    await asyncio.sleep(0.1)
-
+                    # 3. Double-check cache after acquiring lock
                     cached_url = await get_cached_url(
                         redis_client,
                         short_code
                     )
 
                     if cached_url is not None:
-                        break
+                        url_data = cached_url
 
-                if cached_url is not None:
-                    url_data = cached_url
+                    else:
+
+                        # 4. Fetch from PostgreSQL
+                        url_data = await fetch_url_from_database(
+                            db,
+                            short_code
+                        )
+
+                        if url_data is None:
+                            raise HTTPException(
+                                status_code=404,
+                                detail="Short URL not found"
+                            )
+
+                        # 5. Populate Redis
+                        await cache_url(
+                            redis_client,
+                            short_code,
+                            url_data
+                        )
 
                 else:
-                    # Fall back to PostgreSQL
-                    url_data = await fetch_url_from_database(
-                        db,
+
+                    # 6. Lock unavailable: wait briefly for cache population
+                    for _ in range(10):
+
+                        await asyncio.sleep(0.1)
+
+                        cached_url = await get_cached_url(
+                            redis_client,
+                            short_code
+                        )
+
+                        if cached_url is not None:
+                            break
+
+                    if cached_url is not None:
+                        url_data = cached_url
+
+                    else:
+                        # Fall back to PostgreSQL
+                        url_data = await fetch_url_from_database(
+                            db,
+                            short_code
+                        )
+
+                        if url_data is None:
+                            raise HTTPException(
+                                status_code=404,
+                                detail="Short URL not found"
+                            )
+
+            finally:
+
+                if lock_acquired:
+                    await release_cache_lock(
+                        redis_client,
                         short_code
                     )
 
-                    if url_data is None:
-                        raise HTTPException(
-                            status_code=404,
-                            detail="Short URL not found"
-                        )
+        # 7. Validate URL
+        validate_url_data(url_data)
 
-        finally:
-
-            if lock_acquired:
-                await release_cache_lock(
-                    redis_client,
-                    short_code
-                )
-
-    # 7. Validate URL
-    validate_url_data(url_data)
-
-    # 8. Redirect
-    # Enqueue analytics event without waiting for Kafka
-    event_queued = click_event_publisher.enqueue(
-        short_code=short_code
-    )
-
-    if not event_queued:
-        logger.warning(
-            "Analytics event was not queued for %s",
-            short_code
+        # 8. Redirect
+        # Enqueue analytics event without waiting for Kafka
+        event_queued = click_event_publisher.enqueue(
+            short_code=short_code
         )
 
-    # Redirect immediately
-    return RedirectResponse(
-        url=url_data["original_url"],
-        status_code=307
-    )
+        if not event_queued:
+            logger.warning(
+                "Analytics event was not queued for %s",
+                short_code
+            )
+
+        # Redirect immediately
+        return RedirectResponse(
+            url=url_data["original_url"],
+            status_code=307
+        )
+    except HTTPException as exc:
+
+        if exc.status_code == 404:
+
+            REDIRECTS_TOTAL.labels(result="not_found").inc()
+
+        elif exc.status_code == 410:
+
+            REDIRECTS_TOTAL.labels(result="expired_or_inactive").inc()
+
+        else:
+
+            REDIRECTS_TOTAL.labels(result="error").inc()
+
+        raise
+
+    except Exception:
+
+        REDIRECTS_TOTAL.labels(result="error").inc()
+
+        raise
+
+    else:
+
+        REDIRECTS_TOTAL.labels(result="success").inc()
+
+    finally:
+
+        REDIRECT_DURATION.observe(
+
+            perf_counter() - start_time
+
+        )
