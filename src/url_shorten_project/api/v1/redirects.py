@@ -205,6 +205,8 @@ async def redirect_url(
                 short_code
             )
 
+        REDIRECTS_TOTAL.labels(result="success").inc()
+
         # Redirect immediately
         return RedirectResponse(
             url=url_data["original_url"],
@@ -231,10 +233,6 @@ async def redirect_url(
         REDIRECTS_TOTAL.labels(result="error").inc()
 
         raise
-
-    else:
-
-        REDIRECTS_TOTAL.labels(result="success").inc()
 
     finally:
 

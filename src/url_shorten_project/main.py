@@ -13,7 +13,7 @@ from url_shorten_project.infrastructure.database.session import engine
 from url_shorten_project.api.v1.redirects import router as redirect_router
 from url_shorten_project.infrastructure.redis.client import (redis_client,close_redis)
 from url_shorten_project.infrastructure.kafka.producer import (click_event_publisher)
-from prometheus_fastapi_instrumentator import Instrumentator
+from prometheus_fastapi_instrumentator import Instrumentator, metrics
 from url_shorten_project.core.tracing import configure_tracing, shutdown_tracing
 
 setup_logging()
@@ -66,7 +66,7 @@ def create_application() -> FastAPI:
         debug=settings.DEBUG,
         lifespan=lifespan
     )
-    Instrumentator().instrument(app).expose(
+    Instrumentator().add(metrics.default()).instrument(app).expose(
     app,
     endpoint="/metrics",
     include_in_schema=False,

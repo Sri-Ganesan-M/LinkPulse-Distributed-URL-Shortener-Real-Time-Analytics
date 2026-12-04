@@ -198,11 +198,42 @@ are excluded to reduce trace noise.
 
 ### Metrics
 
-Prometheus scrapes the API's `/metrics` endpoint. The current application
-metrics include URL creation totals, redirect outcomes and duration, cache
-operation outcomes, and Kafka event outcomes. Grafana is included in Compose for
-exploring Prometheus metrics; dashboards are not provisioned from this
-repository, so add or import a dashboard in Grafana.
+Prometheus scrapes the API's `/metrics` endpoint every five seconds. The API
+exposes the following FastAPI request metrics and LinkPulse application
+metrics:
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `http_requests_total` | Counter | `handler`, `status`, `method` | Request count by route, grouped status class, and method |
+| `http_request_duration_seconds` | Histogram | `handler`, `method` | Request duration with a small bucket set for service-level indicators |
+| `http_request_duration_highr_seconds` | Histogram | none | Request duration with finer buckets for aggregate latency analysis |
+| `http_request_size_bytes` | Summary | `handler` | Incoming content length observations; Prometheus exposes `_count` and `_sum` |
+| `http_response_size_bytes` | Summary | `handler` | Response content length observations; Prometheus exposes `_count` and `_sum` |
+| `linkpulse_urls_created_total` | Counter | none | Successfully created short URLs |
+| `linkpulse_redirects_total` | Counter | `result` | Redirect outcomes: `success`, `not_found`, `expired_or_inactive`, `error` |
+| `linkpulse_redirect_duration_seconds` | Histogram | none | Time spent handling redirects, in seconds |
+| `linkpulse_cache_operations_total` | Counter | `operation`, `result` | URL cache reads, writes, and deletes. Reads use `hit`, `miss`, or `error`; writes/deletes use `success` or `error` |
+| `linkpulse_kafka_events_total` | Counter | `result` | Click event outcomes: `published`, `dropped`, or `failed` |
+
+Prometheus histogram series include `_bucket`, `_sum`, and `_count`. For
+example, these queries show successful redirects per second, redirect p95
+latency, and Redis URL-cache hit rate:
+
+```promql
+sum(rate(linkpulse_redirects_total{result="success"}[5m]))
+```
+
+```promql
+histogram_quantile(0.95, sum by (le) (rate(linkpulse_redirect_duration_seconds_bucket[5m])))
+```
+
+```promql
+sum(rate(linkpulse_cache_operations_total{operation="get",result="hit"}[5m]))
+/ sum(rate(linkpulse_cache_operations_total{operation="get"}[5m]))
+```
+
+Grafana is included in Compose for exploring Prometheus metrics. Dashboards are
+not provisioned from this repository, so add or import a dashboard in Grafana.
 
 ## API
 
@@ -334,7 +365,11 @@ Local service URLs:
 | Prometheus | [http://localhost:9090](http://localhost:9090) |
 | Grafana | [http://localhost:3000](http://localhost:3000) |
 | Jaeger | [http://localhost:16686](http://localhost:16686) |
-| ClickHouse HTTP endpoint | `http://localhost:8123` |
+| PostgreSQL | `localhost:5432` |
+| Redis | `localhost:6379` |
+| Kafka external listener | `localhost:9092` |
+| ClickHouse HTTP / native | `localhost:8123` / `localhost:9000` |
+| Jaeger OTLP gRPC receiver | `localhost:4317` |
 
 Inspect service logs:
 
@@ -405,29 +440,6 @@ uv run pytest
 The PostgreSQL connection test expects a reachable database configured by
 `DATABASE_URL`. Tracing tests use an in-memory span exporter and do not require
 a running Jaeger instance.
-
-## Screenshots to add
-
-The images below are intentional placeholders so the README layout is ready for
-project screenshots. Replace each SVG in `docs/images/` with a real screenshot
-and update the caption if needed.
-
-<p align="center">
-  <img src="docs/images/placeholder-api.svg" alt="Placeholder for the LinkPulse OpenAPI screen" width="900">
-</p>
-<p align="center"><strong>Figure 1.</strong> Replace with a screenshot of the FastAPI OpenAPI page showing URL creation and analytics endpoints.</p>
-
-<p align="center">
-  <img src="docs/images/placeholder-jaeger.svg" alt="Placeholder for a Jaeger distributed trace" width="900">
-</p>
-<p align="center"><strong>Figure 2.</strong> Replace with a Jaeger trace showing an HTTP redirect, Redis lookup, database fallback, Kafka publish, consumer processing, and ClickHouse insert.</p>
-
-<p align="center">
-  <img src="docs/images/placeholder-grafana.svg" alt="Placeholder for a Grafana metrics dashboard" width="900">
-</p>
-<p align="center"><strong>Figure 3.</strong> Replace with your Grafana dashboard for redirect volume, cache hit rate, Kafka outcomes, and request latency.</p>
-
----
 
 ## A concise product explanation
 

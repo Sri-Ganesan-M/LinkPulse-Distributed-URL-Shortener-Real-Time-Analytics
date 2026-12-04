@@ -114,8 +114,10 @@ async def cache_url(
             attributes={"db.system": "redis", "db.operation": "SET"},
         ):
             await redis.set(key, json.dumps(url_data), ex=ttl)
+        CACHE_OPERATIONS.labels(operation="set", result="success").inc()
 
     except (RedisError, ValueError):
+        CACHE_OPERATIONS.labels(operation="set", result="error").inc()
         logger.exception(
             "Failed to cache URL: %s",
             short_code
@@ -134,8 +136,10 @@ async def invalidate_cached_url(
             attributes={"db.system": "redis", "db.operation": "DEL"},
         ):
             await redis.delete(f"url:{short_code}")
+        CACHE_OPERATIONS.labels(operation="delete", result="success").inc()
 
     except RedisError:
+        CACHE_OPERATIONS.labels(operation="delete", result="error").inc()
         logger.exception(
             "Failed to invalidate cache: %s",
             short_code
